@@ -63,6 +63,12 @@ To configure global logging, use a config file (`qvac.config.json`,
 - `loggerConsoleOutput`: `boolean` — print the SDK's own logs to the console. Defaults to `false`; set to `true` to see them.
 - `loggerLevel`: `"error" | "warn" | "info" | "debug" | "off"` — minimum level for SDK loggers. Defaults to `"info"`; use `"off"` to suppress streams and transports too.
 
+When the Node SDK starts a Bare sidecar directly, it also keeps the worker's
+raw standard output off the host's stdout. This includes progress bars from
+native addons and direct writes from custom workers. To inherit those writes,
+set `loggerConsoleOutput` to `true` with a level other than `"off"`. Raw writes
+bypass log filtering and do not appear in `loggingStream()`.
+
 ## Example
 
 The following script shows an example of streaming logs from loaded models:

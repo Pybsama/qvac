@@ -22,14 +22,15 @@ export async function start(
   options: {
     timeout?: number
     grace?: number
+    stdout?: 'inherit' | 'ignore'
     onStderr?: (chunk: unknown) => void
     onSpawn?: (sidecar: WorkerProcess) => void
   } = {}
 ): Promise<{ ipc: IPC }> {
-  const { onStderr, onSpawn, ...ipcOptions } = options
+  const { stdout = 'inherit', onStderr, onSpawn, ...ipcOptions } = options
   const { default: Sidecar } = await import('bare-sidecar')
   const sidecar = new Sidecar(unbundledShim(), [entry], {
-    stdio: ['inherit', 'inherit', onStderr ? 'pipe' : 'inherit']
+    stdio: ['inherit', stdout, onStderr ? 'pipe' : 'inherit']
   })
   if (onStderr) sidecar.stderr?.on('data', onStderr)
   onSpawn?.(sidecar)

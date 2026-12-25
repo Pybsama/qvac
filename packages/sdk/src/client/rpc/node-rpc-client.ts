@@ -52,6 +52,7 @@ interface Harness {
 type WorkerSource = { harness: string } | { harness: string; pear: PearRuntime } | { entry: string }
 
 type WorkerTarget = 'bare-sidecar' | 'pear-runtime'
+type WorkerStdout = 'inherit' | 'ignore'
 
 const logger = getClientLogger()
 
@@ -233,8 +234,8 @@ async function importHarness(file: string): Promise<Harness> {
 }
 
 /**
- * The config file, read before the worker starts because it sets the startup
- * timeout. A config that fails to load is reported by `initializeConfig`,
+ * Read configuration before spawn to set the timeout and worker stdout.
+ * A config that fails to load is reported by `initializeConfig`,
  * which reads it again.
  */
 async function readConfigBeforeStart(): Promise<{ config: QvacConfig | undefined } | null> {
@@ -257,6 +258,7 @@ async function startBundled(
   harnessFile: string,
   harness: Harness,
   options: { timeout: number; grace: number },
+  stdout: WorkerStdout,
   onStderr: (chunk: unknown) => void,
   onSpawn: (sidecar: WorkerProcess) => void
 ): Promise<{ ipc: WorkerIPC }> {
@@ -266,7 +268,7 @@ async function startBundled(
     pathToFileURL(path.join(sidecarDir, 'index.js')).href
   )) as { default: typeof import('bare-sidecar') }
   const bundle = path.join(path.dirname(harnessFile), STOWED_BUNDLE)
-  const sidecar = new Sidecar(bundle, { stdio: ['inherit', 'inherit', 'pipe'] })
+  const sidecar = new Sidecar(bundle, { stdio: ['inherit', stdout, 'pipe'] })
   sidecar.stderr?.on('data', onStderr)
   onSpawn(sidecar)
   return harness.connect(sidecar, options)
@@ -295,30 +297,32 @@ function killOnAbort(signal: AbortSignal): (child: WorkerProcess) => void {
 async function launchWorker(
   source: WorkerSource,
   timeout: number,
+  stdout: WorkerStdout,
   onStderr: (chunk: unknown) => void,
   onSpawn: (child: WorkerProcess) => void
 ): Promise<WorkerIPC> {
   const options = { timeout, grace: WORKER_SHUTDOWN_GRACE_MS }
   if ('entry' in source) {
-    return (await startUnbundled(source.entry, { ...options, onStderr, onSpawn })).ipc
+    return (await startUnbundled(source.entry, { ...options, stdout, onStderr, onSpawn })).ipc
   }
   const harness = await importHarness(source.harness)
   if ('pear' in source) {
     return (await harness.start(pearReporting(source.pear, onSpawn), options)).ipc
   }
-  return (await startBundled(source.harness, harness, options, onStderr, onSpawn)).ipc
+  return (await startBundled(source.harness, harness, options, stdout, onStderr, onSpawn)).ipc
 }
 
 /** Starts the worker; aborting `signal` before it is ready kills the worker process. */
 async function startWorker(
   source: WorkerSource,
   timeout: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  stdout: WorkerStdout
 ): Promise<WorkerIPC> {
   const stderr = stderrTail((text) => logger.debug(`[worker] ${text}`))
   let ipc: WorkerIPC
   try {
-    ipc = await launchWorker(source, timeout, stderr.write, killOnAbort(signal))
+    ipc = await launchWorker(source, timeout, stdout, stderr.write, killOnAbort(signal))
   } catch (error) {
     throw workerStartupFailed(error, stderr.read())
   }
@@ -373,12 +377,17 @@ async function ensureRPC(): Promise<RPC> {
     const preloaded = await readConfigBeforeStart()
     if (startGeneration !== generation) throw new WorkerShutdownError()
     const timeout = preloaded?.config?.rpcInitTimeoutMs ?? DEFAULT_WORKER_START_TIMEOUT_MS
+    // Native addons can write directly to fd 1, bypassing the SDK logger.
+    // Keep those writes out of the host's stdout unless it opted into console logs.
+    const config = preloaded?.config
+    const stdout =
+      config?.loggerConsoleOutput && config.loggerLevel !== 'off' ? 'inherit' : 'ignore'
     const launchedAt = Date.now()
     const launch = new AbortController()
     launchController = launch
     let started: WorkerIPC
     try {
-      started = await startWorker(resolveWorkerSource(), timeout, launch.signal)
+      started = await startWorker(resolveWorkerSource(), timeout, launch.signal, stdout)
     } catch (error) {
       if (startGeneration !== generation) throw new WorkerShutdownError(error)
       throw error
